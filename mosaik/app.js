@@ -2,6 +2,7 @@ import * as E from './engine.js';
 import { SHAPES, textShape, imageMask } from './shapes.js';
 import * as F from './flip.js';
 import * as MOR from './morph.js';
+import * as R from './reel.js';
 
 /* ── Hilfen ─────────────────────────────────────────── */
 const $ = (s, r = document) => r.querySelector(s);
@@ -41,13 +42,14 @@ const DEF = {
   form: { format: 'auto', shape: 'herz', text: 'LOVE', cols: 36, sort: 'zufall', threshold: 0.5, invert: false, gap: 0.06, radius: 0.12, bg: '#ffffff' },
   flip: { src: 'fotos', order: 'datum', fps: 8, format: '4:5', fit: 'fill', fade: false, date: true, loops: 1, bg: '#000000', out: 'video', vres: 1080,
     vper: 12, mdur: 1.2, mhold: 0.6, mloop: true, morder: 'auswahl', paper: false, sound: true, life: 0.6, thumb: true },
+  reel: { style: 'pop', len: 30, title: '', date: true, music: true, vres: 1080 },
   haupt: { format: 'auto', cols: 60, variety: 0.5, spacing: 2, color: 0.3, alpha: 0.12, gap: 0, radius: 0, bg: '#ffffff' },
 };
 function loadSettings() {
   let s = {};
   try { s = JSON.parse(localStorage.getItem('mosaik-settings') || '{}'); } catch (e) {}
   const o = { ...DEF, ...s };
-  for (const m of ['raster', 'form', 'haupt', 'flip', 'filter']) o[m] = { ...DEF[m], ...(s[m] || {}) };
+  for (const m of ['raster', 'form', 'haupt', 'flip', 'reel', 'filter']) o[m] = { ...DEF[m], ...(s[m] || {}) };
   return o;
 }
 const S = loadSettings();
@@ -204,6 +206,7 @@ async function tileFromFile(file, size, group) {
   const ex = await withTimeout(exifDate(file), 8000, 'EXIF').catch(() => null);
   const d = await decode(file);
   let c, T;
+  const ow = d.w, oh = d.h;
   try {
     const sq = squareOf(d.w, d.h);
     T = Math.max(16, Math.min(size, Math.round(sq.s)));
@@ -215,7 +218,7 @@ async function tileFromFile(file, size, group) {
   } finally { d.done(); }
   const small = E.resample(c, 0, 0, c.width, c.height, T, T); E.free(c);
   return await tileFromCanvas(small, T,
-    { file, key: fileKey(file), group, date: ex || file.lastModified || null, dateExif: !!ex });
+    { file, key: fileKey(file), group, date: ex || file.lastModified || null, dateExif: !!ex, ow, oh });
 }
 
 async function addFiles(fileList) {
@@ -428,8 +431,9 @@ function schedule(delay) {
 }
 
 async function build() {
-  if (S.mode === 'flip') { L = null; return flipStart(); }
-  flipStop();
+  if (S.mode === 'flip') { L = null; reelStop(); return flipStart(); }
+  if (S.mode === 'reel') { L = null; flipStop(); return reelStart(); }
+  flipStop(); reelStop();
   const tok = ++buildTok, mode = S.mode, m = S[mode];
   const r = E.rng(S.seed * 7919 + mode.length);
   emptyMsg = '';
@@ -553,6 +557,17 @@ function outGeo() {
 function updateOut() {
   const f = $('#outFacts'), note = $('#outNote'), go = $('#goBtn');
   if (!f) return;
+  if (S.mode === 'reel') {
+    const m = S.reel, P = RL.P;
+    go.disabled = !P; go.textContent = 'Reel erstellen';
+    if (!P) { f.textContent = '–'; note.textContent = ''; return; }
+    const { W, H } = reelSize();
+    f.innerHTML = `<b>${nf(P.used.length)} Fotos</b> · ${nf(P.T, 0)} s · ${W} × ${H}`;
+    note.textContent = F.videoMime() ? 'Das Reel wird in Echtzeit aufgenommen. Bitte die App so lange geöffnet lassen. Danach im Teilen-Menü „Video sichern“ wählen oder direkt bei Instagram teilen.'
+      : 'Hinweis: Dieser Browser kann keine Videos aufnehmen. Bitte Safari ab iOS 14.5 verwenden.';
+    if (act.some((t) => !t.file && !t.demo)) note.textContent += ' Einige Fotos liegen nur als kleine Vorschau vor. Für volle Schärfe Fotos neu hinzufügen.';
+    return;
+  }
   if (S.mode === 'flip') {
     const m = S.flip, n = flipCount(), fps = flipFps();
     go.disabled = !n;
@@ -624,6 +639,7 @@ const DESC = {
   raster: 'Deine Fotos als klassisches Mosaik-Raster, zufällig verteilt, als Farbverlauf oder nach Helligkeit sortiert.',
   form: 'Die Fotos füllen eine Form: Herz, Stern, Text, Zahl oder ein eigenes Bild als Umriss.',
   flip: 'Deine Fotos schnell hintereinander wie in einem Daumenkino. Als Video für die Fotos-App oder als PDF zum Ausdrucken, Ausschneiden und Binden.',
+  reel: 'Ein fertig geschnittenes Hochkant-Video wie bei Instagram: Fotos im Takt, Kamerafahrten, Übergänge, Titel und eigene Musik. Alles automatisch und nur auf dem Gerät.',
   haupt: 'Aus vielen kleinen Fotos entsteht ein großes Bild. Für jede Kachel wird das Foto mit den passendsten Farben gewählt.',
 };
 
@@ -640,6 +656,20 @@ function buildModeUI() {
   [...$('#modeSeg').children].forEach((b) => b.classList.toggle('on', b.dataset.m === S.mode));
   const sorts = [['zufall', 'Zufall'], ['farbe', 'Farbverlauf'], ['hell', 'Hell → Dunkel']];
 
+  if (S.mode === 'reel') {
+    g.append(segment('Stil', R.STYLES, () => m.style, (v) => m.style = v));
+    g.append(segment('Länge', R.LENGTHS, () => m.len, (v) => m.len = +v));
+    const auto = R.autoTitle(act).title;
+    const ti = h('input', { type: 'text', maxlength: 32, placeholder: auto, 'aria-label': 'Titel' });
+    ti.value = m.title;
+    ti.addEventListener('input', () => { m.title = ti.value; save(); schedule(250); });
+    g.append(h('div', { class: 'row col' }, h('span', { class: 'rl' }, 'Titel'), ti, h('div', { class: 'sub' }, 'Leer lassen für einen automatischen Titel aus den Aufnahmedaten')));
+    g.append(toggle('Musik', () => m.music, (v) => { m.music = v; if (v) ensureAudio(); }, 'Wird passend zum Stil auf dem Gerät erzeugt, ohne Urheberrechtsprobleme'));
+    g.append(toggle('Monat einblenden', () => m.date, (v) => m.date = v, 'Kleiner Sticker, wenn ein neuer Monat beginnt'));
+    g.append(link('Neu mischen', reshuffle, h('span', { class: 'chev' }, '⟳')));
+    note.append(h('p', { class: 'note' }, 'Die App wählt die Fotos aus deiner Auswahl, sortiert sie nach Datum, lässt Serienbilder weg und schneidet im Takt der Musik. Querformat-Fotos erscheinen als Bild im Bild. „Neu mischen“ probiert andere Übergänge und Kamerafahrten aus.'));
+    return;
+  }
   if (S.mode === 'flip') {
     g.append(segment('Quelle', [['fotos', 'Fotos'], ['video', 'Live Photo'], ['morph', 'Gesichter']], () => m.src, (v) => { m.src = v; buildModeUI(); buildOutUI(); }));
     if (m.src === 'video') {
@@ -752,6 +782,7 @@ function shapeIcon(s) {
 function buildLookUI() {
   const g = $('#gLook'), m = S[S.mode], flip = S.mode === 'flip';
   g.textContent = '';
+  if (S.mode === 'reel') { g.append(h('div', { class: 'row' }, h('span', { class: 'rl' }, 'Format'), h('span', { class: 'rv' }, 'Hochkant 9:16'))); return; }
   if (flip) { if (!F.FLIP_FORMATS.some(([v]) => v === m.format)) m.format = '4:5'; }
   g.append(select('Format', flip ? F.FLIP_FORMATS : FORMATS, () => m.format, (v) => m.format = v));
   if (!flip) g.append(slider('Fugen', { min: 0, max: 0.3, step: 0.01, get: () => m.gap, set: (v) => m.gap = v, fmt: (v) => v ? pct(v) : 'keine' }));
@@ -826,6 +857,12 @@ function buildPhotosUI() {
 
 function buildOutUI() {
   const g = $('#gOut'); g.textContent = '';
+  if (S.mode === 'reel') {
+    g.append(segment('Videoqualität', [[720, '720p'], [1080, '1080p']], () => S.reel.vres, (v) => { S.reel.vres = +v; updateOut(); }));
+    g.append(h('div', { class: 'row' }, h('span', { class: 'rl' }, 'Umfang'), h('span', { class: 'rv', id: 'outFacts' }, '–')));
+    updateOut();
+    return;
+  }
   if (S.mode === 'flip') {
     const m = S.flip;
     g.append(segment('Ergebnis', [['video', 'Video'], ['druck', 'Zum Ausdrucken']], () => m.out, (v) => { m.out = v; buildOutUI(); }));
@@ -1218,6 +1255,154 @@ function flipToggle() {
   $('#flipPlay').hidden = FL.playing;
 }
 
+/* ── Reel: Vorschau und Export ─────────────────────── */
+const RL = { P: null, items: [], raf: 0, playing: true, t0: 0, el: 0, cache: new Map(), loading: new Set(), W: 0, H: 0,
+  music: null, musicKey: '', src: null, aStart: 0, sound: false, key: '', info: 0 };
+function reelSize() { const s = S.reel.vres; return { W: s, H: Math.round(s * 16 / 9 / 2) * 2 }; }
+function reelItems() {
+  return act.slice().sort((a, b) => (a.date || 0) - (b.date || 0) || a.order - b.order)
+    .map((t) => ({ id: t.id, date: t.date, hue: t.hue, light: t.light, w: t.ow || t.size, h: t.oh || t.size, t }));
+}
+function reelPlan() {
+  const m = S.reel, items = reelItems();
+  if (!items.length) return null;
+  return { items, P: R.planReel(items, { style: m.style, len: m.len, seed: S.seed, title: m.title, date: m.date }) };
+}
+function reelMute() { if (RL.src) { try { RL.src.stop(); } catch (e) {} RL.src = null; } }
+function reelStop() { cancelAnimationFrame(RL.raf); RL.raf = 0; reelMute(); }
+function reelClear() { for (const v of RL.cache.values()) if (v.own) E.free(v.img); RL.cache.clear(); R.clearCaches(); }
+function reelStart() {
+  reelStop(); busy(false);
+  const cv = $('#pv'), st = $('#stage'), em = $('#pvEmpty');
+  $('#zoomBtn').hidden = true; $('#flipPlay').hidden = true;
+  const r = reelPlan();
+  RL.P = r ? r.P : null; RL.items = r ? r.items : [];
+  if (!RL.P) {
+    cv.hidden = true; em.hidden = false; em.textContent = 'Mit dem aktuellen Filter ist kein Foto ausgewählt.';
+    $('#pvInfo').textContent = ''; updateOut(); return;
+  }
+  cv.hidden = false; em.hidden = true;
+  const A = 9 / 16, sw = st.clientWidth - 28, sh = st.clientHeight - 28;
+  const cw = Math.min(sw, sh * A), ch = cw / A, dpr = Math.min(2, window.devicePixelRatio || 1);
+  const W = Math.min(720, Math.round(cw * dpr)), H = Math.round(W / A);
+  if (W !== RL.W) reelClear();
+  RL.W = W; RL.H = H; cv.width = W; cv.height = H; cv.style.width = cw + 'px'; cv.style.height = ch + 'px';
+  const key = [S.reel.style, S.reel.len, S.seed, RL.items.length].join();
+  if (key !== RL.key) { RL.key = key; RL.el = 0; }
+  RL.el = Math.max(0, Math.min(RL.el, RL.P.T - 0.05));
+  RL.playing = true; RL.t0 = performance.now() - RL.el * 1000;
+  if (RL.sound) reelSound();
+  RL.raf = requestAnimationFrame(reelTick);
+  updateOut();
+}
+async function reelMusicBuf() {
+  const P = RL.P, k = [P.style, P.T, P.mainEnd, P.dropAt, P.introBars].join();
+  if (RL.musicKey === k && RL.music) return RL.music;
+  RL.musicKey = k; RL.music = null;
+  $('#pvInfo').textContent = 'Musik wird erzeugt …';
+  const buf = await R.renderMusic(P);
+  if (RL.musicKey !== k) return null;
+  RL.music = buf; return buf;
+}
+// Musik ab der aktuellen Stelle abspielen (iOS: ensureAudio muss direkt in der Berührung laufen)
+async function reelSound() {
+  if (!S.reel.music) return;
+  ensureAudio(); if (!PA.actx) return;
+  let buf;
+  try { buf = await reelMusicBuf(); } catch (e) { console.error(e); return; }
+  if (!buf || !RL.playing || S.mode !== 'reel' || !RL.sound) return;
+  reelMute();
+  const src = PA.actx.createBufferSource(); src.buffer = buf; src.connect(PA.actx.destination);
+  const off = Math.min(RL.el, buf.duration - 0.05), at = PA.actx.currentTime + 0.03;
+  src.start(at, off); RL.src = src; RL.aStart = at - off;
+}
+function reelImg(i) {
+  const it = RL.items[i]; if (!it) return null;
+  const c = RL.cache.get(it.id); if (c) return c;
+  return it.t.bmp ? { img: it.t.bmp, w: it.t.size, h: it.t.size } : null;
+}
+function reelLoad(i) {
+  const it = RL.items[i]; if (!it || RL.cache.has(it.id) || RL.loading.has(it.id)) return;
+  RL.loading.add(it.id);
+  const W = RL.W;
+  loadSource(it.t, Math.round(RL.H * 1.15)).then((src) => {
+    RL.loading.delete(it.id);
+    if (W !== RL.W) { if (src.own) E.free(src.img); return; }
+    RL.cache.set(it.id, src);
+    if (RL.cache.size > 14 && RL.P) {
+      const keep = new Set(R.neededAt(RL.P, RL.el, 6).map((j) => RL.items[j] && RL.items[j].id));
+      for (const [id, v] of RL.cache) if (!keep.has(id)) { if (v.own) E.free(v.img); RL.cache.delete(id); if (RL.cache.size <= 10) break; }
+    }
+  }, () => RL.loading.delete(it.id));
+}
+function reelTick(now) {
+  const P = RL.P; if (!P) return;
+  const x = $('#pv').getContext('2d');
+  if (RL.playing) {
+    RL.el = RL.src && PA.actx ? PA.actx.currentTime - RL.aStart : (now - RL.t0) / 1000;
+    if (RL.el >= P.T) { RL.el = 0; RL.t0 = now; if (RL.src) { reelMute(); reelSound(); } }
+    if (RL.el < 0) RL.el = 0;
+  }
+  const t = RL.el;
+  R.neededAt(P, t, 4).forEach(reelLoad);
+  R.drawReel(x, RL.W, RL.H, P, t, reelImg, (i) => RL.items[i].id);
+  if (now - RL.info > 250) {
+    RL.info = now;
+    const mmss = (v) => `${Math.floor(v / 60)}:${String(Math.floor(v % 60)).padStart(2, '0')}`;
+    $('#pvInfo').textContent = `${mmss(t)} / ${mmss(P.T)} · ${P.used.length} Fotos` + (S.reel.music ? (RL.sound ? ' · mit Musik' : ' · Tippen für Musik') : '');
+  }
+  RL.raf = requestAnimationFrame(reelTick);
+}
+function reelToggle() {
+  if (!RL.P) return;
+  if (S.reel.music && !RL.sound) {           // erste Berührung: Ton an, weiterspielen
+    RL.sound = true; RL.playing = true; RL.t0 = performance.now() - RL.el * 1000; $('#flipPlay').hidden = true; reelSound(); return;
+  }
+  RL.playing = !RL.playing;
+  if (RL.playing) { RL.t0 = performance.now() - RL.el * 1000; if (RL.sound) reelSound(); } else reelMute();
+  $('#flipPlay').hidden = RL.playing;
+}
+async function exportReel() {
+  const m = S.reel, r = reelPlan(); if (!r) return;
+  const { P, items } = r, { W, H } = reelSize();
+  reelStop();
+  let lock = null; try { lock = await navigator.wakeLock.request('screen'); } catch (e) {}
+  const Pm = progressModal('Reel wird erstellt', 'Bitte die App geöffnet lassen und den Bildschirm nicht sperren, bis das Video fertig ist.');
+  try {
+    const blobs = new Map();
+    for (let j = 0; j < P.used.length; j++) {
+      if (Pm.cancelled) throw new Error('abort');
+      const i = P.used[j], src = await loadSource(items[i].t, Math.round(H * 1.2));
+      const c = E.canvas(src.w, src.h); E.ctx2d(c).drawImage(src.img, 0, 0, src.w, src.h); if (src.own) E.free(src.img);
+      blobs.set(i, await toBlob(c, 'image/jpeg', 0.92)); E.free(c);
+      Pm.set(0.25 * (j + 1) / P.used.length, `Fotos vorbereiten: ${j + 1} von ${P.used.length}`);
+      if (j % 3 === 2) await frame();
+    }
+    let music = null;
+    if (m.music) { Pm.set(0.27, 'Musik wird erzeugt …'); await frame(); music = await R.renderMusic(P); }
+    const getSrc = async (i) => {
+      const b = blobs.get(i);
+      try { const bm = await createImageBitmap(b); return { img: bm, w: bm.width, h: bm.height, close: () => bm.close() }; } catch (e) {
+        const d = await decode(b); const c = E.canvas(d.w, d.h); E.ctx2d(c).drawImage(d.img, 0, 0); d.done();
+        return { img: c, w: c.width, h: c.height, close: () => E.free(c) };
+      }
+    };
+    const { blob, mime } = await R.recordReel({ W, H, P, music, getSrc, idOf: (i) => 'x' + items[i].id,
+      onProgress: (p) => Pm.set(0.3 + 0.7 * p, `Aufnahme (Echtzeit): ${Math.round(p * 100)} %`), isCancelled: () => Pm.cancelled });
+    Pm.close();
+    const ext = mime.includes('mp4') ? 'mp4' : 'webm', poster = URL.createObjectURL(blobs.get(P.shots[0].i));
+    showFileResult(blob, `Reel-${W}x${H}.${ext}`, { video: true, poster,
+      facts: `<b>${W} × ${H}</b> · ${nf(P.T, 0)} s · ${nf(blob.size / 1048576, 1)} MB` + (music && /mp4a|opus/.test(mime) ? ' · mit Musik' : ''),
+      hint: ext === 'mp4' ? 'Im Teilen-Menü „Video sichern“ wählen oder direkt Instagram auswählen. Im Video ist oben und unten Platz für die Bedienelemente von Reels und Stories.' : 'Dieser Browser erzeugt WebM-Videos. Die Fotos-App auf dem iPhone kann sie nicht sichern, „Datei laden“ funktioniert.' });
+  } catch (e) {
+    Pm.close();
+    if (e.message !== 'abort') { console.error(e); alert('Das Reel konnte nicht erstellt werden: ' + e.message); }
+  } finally {
+    if (lock) lock.release().catch(() => {});
+    if (S.mode === 'reel') reelStart();
+  }
+}
+
 /* Video / Live Photo laden */
 const isVideoFile = (f) => /^video\//.test(f.type) || /\.(mov|mp4|m4v|3gp|webm)$/i.test(f.name || '');
 function pickVideoFiles(fileList) {
@@ -1585,13 +1770,13 @@ function wire() {
     const b = e.target.closest('button'); if (!b) return;
     S.mode = b.dataset.m; save(); buildModeUI(); buildLookUI(); buildOutUI(); schedule(0);
   });
-  $('#goBtn').addEventListener('click', () => (S.mode === 'flip' ? exportFlip() : exportMosaic()));
+  $('#goBtn').addEventListener('click', () => (S.mode === 'flip' ? exportFlip() : S.mode === 'reel' ? exportReel() : exportMosaic()));
   $('#zoomBtn').addEventListener('click', openViewer);
-  $('#pv').addEventListener('click', () => (S.mode === 'flip' ? flipToggle() : openViewer()));
-  $('#flipPlay').addEventListener('click', flipToggle);
+  $('#pv').addEventListener('click', () => (S.mode === 'flip' ? flipToggle() : S.mode === 'reel' ? reelToggle() : openViewer()));
+  $('#flipPlay').addEventListener('click', () => (S.mode === 'reel' ? reelToggle() : flipToggle()));
   let rt = 0;
   window.addEventListener('resize', () => {
-    clearTimeout(rt); rt = setTimeout(() => { if (S.mode === 'flip' && lib.length) flipStart(); else if (L) drawPreview(); if (!$('#viewer').hidden) { vResize(); vFit(); vDraw(); } }, 150);
+    clearTimeout(rt); rt = setTimeout(() => { if (S.mode === 'flip' && lib.length) flipStart(); else if (S.mode === 'reel' && lib.length) reelStart(); else if (L) drawPreview(); if (!$('#viewer').hidden) { vResize(); vFit(); vDraw(); } }, 150);
   });
   initViewer();
 }
