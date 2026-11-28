@@ -644,16 +644,16 @@ function buildModeUI() {
     g.append(segment('Quelle', [['fotos', 'Fotos'], ['video', 'Live Photo'], ['morph', 'Gesichter']], () => m.src, (v) => { m.src = v; buildModeUI(); buildOutUI(); }));
     if (m.src === 'video') {
       g.append(link(VD.frames.length ? `${VD.name}` : 'Live Photo oder Video wählen …', () => $('#inVideo').click(),
-        h('span', { class: 'rv' }, VD.frames.length ? `${VD.frames.length} Bilder · ${nf(VD.dur, 1)} s ›` : '›')));
-      g.append(segment('Bilder aus dem Video', [[6, '6 pro s'], [12, '12 pro s'], [24, '24 pro s']], () => m.vper, (v) => { m.vper = +v; if (VD.file) loadVideo(VD.file); }));
-      g.append(slider('Tempo', { min: 1, max: 30, get: () => m.fps, set: (v) => m.fps = v, fmt: (v) => `${v} Bilder/s` + (v === m.vper ? ' (Echtzeit)' : v < m.vper ? ' (Zeitlupe)' : ' (Zeitraffer)') }));
+        h('span', { class: 'rv' }, VD.frames.length ? (VD.stills ? `${VD.frames.length} Bilder ›` : `${VD.frames.length} Bilder · ${nf(VD.dur, 1)} s ›`) : '›')));
+      if (!VD.stills) g.append(segment('Bilder aus dem Video', [[6, '6 pro s'], [12, '12 pro s'], [24, '24 pro s']], () => m.vper, (v) => { m.vper = +v; if (VD.file) loadVideo(VD.file); }));
+      g.append(slider('Tempo', { min: 1, max: 30, get: () => m.fps, set: (v) => m.fps = v, fmt: (v) => `${v} Bilder/s` + (VD.stills ? '' : v === m.vper ? ' (Echtzeit)' : v < m.vper ? ' (Zeitlupe)' : ' (Zeitraffer)') }));
       g.append(segment('Bildausschnitt', [['fill', 'Füllen'], ['ganz', 'Ganzes Bild']], () => m.fit, (v) => m.fit = v));
       g.append(toggle('Echtes Daumenkino', () => m.paper, (v) => { m.paper = v; if (v && m.sound) ensureAudio(); buildModeUI(); }, 'Papierblätter klappen weg und rasten mit Klacken ein, das Tempo ist leicht unregelmäßig'));
       if (m.paper) {
         g.append(toggle('Blättergeräusch', () => m.sound, (v) => { m.sound = v; if (v) ensureAudio(); }, 'In der Vorschau und im Video'));
         g.append(slider('Lebendigkeit', { min: 0.2, max: 1, step: 0.05, get: () => m.life, set: (v) => m.life = v, fmt: pct, sub: 'Wie stark Blätter kippen, hängen bleiben und durchscheinen' }));
       } else g.append(toggle('Überblenden', () => m.fade, (v) => m.fade = v, 'Weicher Übergang statt hartem Schnitt'));
-      note.append(h('p', { class: 'note' }, 'Live Photo: In der Fotos-App das Live Photo öffnen, auf Teilen tippen und „Als Video sichern“ wählen. Danach hier das neue Video auswählen. Aus 3 Sekunden Live Photo werden bei 12 pro s 36 Bilder, also 3 Seiten zum Ausdrucken.'));
+      note.append(h('p', { class: 'note' }, 'Live Photo: Das iPhone gibt an Web-Apps nur das Standbild weiter. Darum das Live Photo in der Fotos-App öffnen, auf Teilen tippen und „Als Video sichern“ wählen, danach hier das neue Video auswählen. Mehrere Fotos auf einmal (z. B. Serienbilder) werden zu je einem Bild. Aus 3 Sekunden Live Photo werden bei 12 pro s 36 Bilder, also 3 Seiten zum Ausdrucken.'));
       return;
     }
     if (m.src === 'morph') {
@@ -1024,7 +1024,7 @@ function showResult(blob, geo, mode) {
 // Bildquellen: Fotos, Einzelbilder aus Video/Live Photo oder Gesichter-Morph.
 // Jedes Bild ist ein Eintrag {id, date, thumb?, load(maxSide) → {img,w,h,own}, draw?(ctx,W,H)}
 const FL = { items: [], playing: true, k: -1, t0: 0, raf: 0, cache: new Map(), loading: new Set(), W: 0, H: 0, style: '' };
-const VD = { frames: [], file: null, name: '', dur: 0, ver: 0 };
+const VD = { frames: [], file: null, name: '', dur: 0, ver: 0, stills: false };
 const MO = { faces: [], ver: 0, fails: 0, morph: null, key: '', sq: null };
 
 function flipFrames() { return F.orderFrames(act, S.flip.order, E.rng(S.seed * 31 + 7)); }
@@ -1217,20 +1217,76 @@ function flipToggle() {
 }
 
 /* Video / Live Photo laden */
+const isVideoFile = (f) => /^video\//.test(f.type) || /\.(mov|mp4|m4v|3gp|webm)$/i.test(f.name || '');
+function pickVideoFiles(fileList) {
+  const files = [...fileList]; if (!files.length) return;
+  const vid = files.find(isVideoFile);
+  if (vid) {
+    if (files.length > 1) toast('Es wird nur das erste Video verwendet.', 3000);
+    loadVideo(vid);
+  } else if (files.length === 1) {
+    liveStillHint();
+  } else loadStills(files);
+}
+// Safari gibt bei einem Live Photo nur das Standbild heraus, nicht die Bewegung
+function liveStillHint() {
+  const box = h('div', { class: 'modal' },
+    h('h3', null, 'Nur das Standbild angekommen'),
+    h('p', null, 'Bei einem Live Photo gibt das iPhone an Web-Apps nur das Foto weiter, nicht die Bewegung. So geht es trotzdem:'),
+    h('p', null, '1. In der Fotos-App das Live Photo öffnen.\n2. Auf Teilen tippen und „Als Video sichern“ wählen.\n3. Hier erneut „Live Photo oder Video wählen“ und das neue Video (ganz oben unter „Neueste“) nehmen.'),
+    h('p', null, 'Tipp: Wählst du mehrere Fotos auf einmal (z. B. Serienbilder), wird jedes Foto ein Bild im Daumenkino.'),
+    h('button', { class: 'btn primary', onclick: () => bd.remove() }, 'Verstanden'));
+  box.querySelectorAll('p')[1].style.whiteSpace = 'pre-line';
+  const bd = h('div', { class: 'backdrop center' }, box);
+  document.body.append(bd);
+}
 async function loadVideo(file) {
   flipStop();
   const P = progressModal('Video wird zerlegt', 'Die Einzelbilder werden aus dem Video gelesen. Alles bleibt auf dem Gerät.');
+  P.set(0, 'Video wird geöffnet …');
   try {
     const r = await F.extractVideoFrames(file, { perSec: S.flip.vper, maxFrames: 240, maxSide: 1440,
-      onProgress: (p) => P.set(p, `${Math.round(p * 100)} %`), isCancelled: () => P.cancelled });
+      onProgress: (p) => P.set(p, `${Math.round(p * 100)} %`), onStatus: (t) => P.set(0, t), isCancelled: () => P.cancelled });
     VD.ver++;
     VD.frames = r.frames.map((f, i) => ({ ...f, id: 'v' + VD.ver + '_' + i }));
-    VD.file = file; VD.name = file.name || 'Video'; VD.dur = r.duration;
+    VD.file = file; VD.name = file.name || 'Video'; VD.dur = r.duration; VD.stills = false;
     P.close();
-    if (r.frames.length >= 240) toast('Langes Video: Es wurden die ersten 240 Bilder gleichmäßig verteilt übernommen.', 4000);
+    if (r.frames.length >= 240) toast('Langes Video: Es wurden 240 Bilder gleichmäßig verteilt übernommen.', 4000);
   } catch (e) {
     P.close();
-    if (e.message !== 'abort') alert('Das Video konnte nicht gelesen werden: ' + e.message);
+    if (e.message !== 'abort') alert('Das Video konnte nicht gelesen werden: ' + e.message
+      + '\n\nTipp: Ein Live Photo vorher in der Fotos-App über Teilen → „Als Video sichern“ in ein Video umwandeln.');
+  }
+  buildModeUI(); schedule(0);
+}
+// Mehrere Fotos (Serienbilder, Live-Photo-Standbilder) als Einzelbilder, sortiert nach Aufnahmezeit
+async function loadStills(files) {
+  flipStop();
+  const P = progressModal('Fotos werden vorbereitet', 'Jedes Foto wird ein Bild im Daumenkino. Alles bleibt auf dem Gerät.');
+  const out = []; let fails = 0;
+  try {
+    for (let i = 0; i < files.length && i < 240; i++) {
+      if (P.cancelled) throw new Error('abort');
+      P.set(i / files.length, `Foto ${i + 1} von ${files.length}`);
+      try {
+        const date = await withTimeout(exifDate(files[i]), 8000, 'EXIF').catch(() => null);
+        const src = await blobSource(files[i], 1440);
+        const blob = await toBlob(src.img, 'image/jpeg', 0.9);
+        out.push({ blob, w: src.w, h: src.h, date: date || files[i].lastModified || 0, i });
+        E.free(src.img);
+      } catch (e) { fails++; }
+    }
+    if (out.length < 2) throw new Error('Es konnten nicht genug Fotos gelesen werden.');
+    out.sort((a, b) => (a.date - b.date) || (a.i - b.i));
+    VD.ver++;
+    VD.frames = out.map((f, i) => ({ blob: f.blob, w: f.w, h: f.h, id: 'v' + VD.ver + '_' + i }));
+    VD.file = null; VD.name = `${out.length} Fotos`; VD.dur = 0; VD.stills = true;
+    P.close();
+    if (fails) toast(`${fails} Fotos konnten nicht gelesen werden.`, 3500);
+    if (files.length > 240) toast('Es wurden die ersten 240 Fotos übernommen.', 3500);
+  } catch (e) {
+    P.close();
+    if (e.message !== 'abort') alert(e.message);
   }
   buildModeUI(); schedule(0);
 }
@@ -1510,7 +1566,7 @@ function hideWait() { clearTimeout(waitT); if (waitBox) { waitBox.close(); waitB
 function wire() {
   $('#inPhotos').addEventListener('change', (e) => { hideWait(); const f = e.target.files; if (f && f.length) addFiles(f); e.target.value = ''; });
   $('#inPhotos').addEventListener('cancel', hideWait);
-  $('#inVideo').addEventListener('change', (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) loadVideo(f); });
+  $('#inVideo').addEventListener('change', (e) => { const f = e.target.files; if (f && f.length) pickVideoFiles(f); e.target.value = ''; });
   $('#inFaces').addEventListener('change', (e) => { const f = e.target.files; if (f && f.length) addFaces(f); e.target.value = ''; });
   $('#inTarget').addEventListener('change', async (e) => {
     const f = e.target.files && e.target.files[0]; e.target.value = ''; if (!f) return;

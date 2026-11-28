@@ -334,34 +334,108 @@ export function makePdf(pages) {
 
 /* ── Video / Live Photo in Einzelbilder zerlegen ─────────
    Gibt [{blob, w, h}] zurück (JPEG je Bild, spart Speicher). */
-export async function extractVideoFrames(file, { perSec = 12, maxFrames = 180, maxSide = 1440, onProgress, isCancelled }) {
+export async function extractVideoFrames(file, { perSec = 12, maxFrames = 180, maxSide = 1440, onProgress, onStatus, isCancelled }) {
   const url = URL.createObjectURL(file), v = document.createElement('video');
-  v.muted = true; v.playsInline = true; v.preload = 'auto'; v.setAttribute('playsinline', ''); v.src = url;
-  const wait = (ev, ms, msg) => new Promise((res, rej) => {
+  v.muted = true; v.defaultMuted = true; v.playsInline = true; v.preload = 'auto';
+  v.setAttribute('muted', ''); v.setAttribute('playsinline', ''); v.setAttribute('webkit-playsinline', '');
+  // iOS Safari lädt und dekodiert Videos zuverlässig nur, wenn sie im Dokument hängen (unsichtbar)
+  v.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:-1';
+  document.body.appendChild(v);
+  const cancelled = () => isCancelled && isCancelled();
+  const wait = (evs, ms, msg) => new Promise((res, rej) => {
+    const list = [].concat(evs);
     const t = setTimeout(() => { cleanup(); rej(new Error(msg)); }, ms);
-    const ok = () => { cleanup(); res(); }, bad = () => { cleanup(); rej(new Error('Video nicht lesbar')); };
-    const cleanup = () => { clearTimeout(t); v.removeEventListener(ev, ok); v.removeEventListener('error', bad); };
-    v.addEventListener(ev, ok); v.addEventListener('error', bad);
+    const ok = () => { cleanup(); res(true); };
+    const bad = () => { cleanup(); rej(new Error(videoError(v))); };
+    const cleanup = () => { clearTimeout(t); list.forEach((e) => v.removeEventListener(e, ok)); v.removeEventListener('error', bad); };
+    list.forEach((e) => v.addEventListener(e, ok)); v.addEventListener('error', bad);
+  });
+  // Wartet, bis das Bild nach einem Sprung wirklich angezeigt wird (sonst zeichnet Safari teils das alte Bild)
+  const presented = (ms) => new Promise((res) => {
+    if (!v.requestVideoFrameCallback) { requestAnimationFrame(() => requestAnimationFrame(res)); return; }
+    let done = false; const fin = () => { if (!done) { done = true; res(); } };
+    v.requestVideoFrameCallback(fin); setTimeout(fin, ms);
   });
   try {
-    if (v.readyState < 2) await wait('loadeddata', 20000, 'Video lädt nicht');
-    // iOS gibt Bilder oft erst nach einem kurzen Abspielen frei
-    try { await v.play(); v.pause(); } catch (e) {}
-    const dur = v.duration;
-    if (!isFinite(dur) || dur <= 0) throw new Error('Videolänge unbekannt');
+    v.src = url; v.load();
+    if (v.readyState < 1) await wait('loadedmetadata', 30000, 'Das Video lädt nicht (Format wird evtl. nicht unterstützt)');
+    // Kurz stumm abspielen: iOS dekodiert erst danach Bilder
+    if (v.readyState < 2) {
+      try { const p = v.play(); if (p && p.catch) await Promise.race([p.catch(() => {}), new Promise((r) => setTimeout(r, 3000))]); } catch (e) {}
+      if (v.readyState < 2) await wait(['loadeddata', 'canplay', 'playing', 'timeupdate'], 20000, 'Das Video liefert keine Bilder');
+    }
+    v.pause();
+    let dur = v.duration;
+    if (!isFinite(dur) || dur <= 0) {       // manche Videos melden ihre Länge erst nach einem Sprung ans Ende
+      try { const p = wait(['durationchange', 'seeked'], 5000, 'x'); v.currentTime = 1e7; await p; } catch (e) {}
+      dur = v.duration;
+      if (!isFinite(dur) || dur <= 0) dur = v.currentTime;
+      if (!isFinite(dur) || dur <= 0) throw new Error('Videolänge unbekannt');
+    }
+    const vw = v.videoWidth, vh = v.videoHeight;
+    if (!vw || !vh) throw new Error('Das Video hat kein Bild');
     const n = Math.max(2, Math.min(maxFrames, Math.round(dur * perSec)));
-    const vw = v.videoWidth, vh = v.videoHeight, k = Math.min(1, maxSide / Math.max(vw, vh));
+    const k = Math.min(1, maxSide / Math.max(vw, vh));
     const W = Math.round(vw * k), H = Math.round(vh * k);
     const c = E.canvas(W, H), x = E.ctx2d(c), out = [];
-    for (let i = 0; i < n; i++) {
-      if (isCancelled && isCancelled()) throw new Error('abort');
-      const t = Math.min(dur - 0.001, (i + 0.5) * dur / n);
-      if (Math.abs(v.currentTime - t) > 0.0005) { const p = wait('seeked', 8000, 'Video springt nicht'); v.currentTime = t; await p; }
+    const grab = async () => {
       x.drawImage(v, 0, 0, W, H);
       out.push({ blob: await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.9)), w: W, h: H });
-      if (onProgress) onProgress((i + 1) / n);
+      if (onProgress) onProgress(out.length / n);
+    };
+    const times = Array.from({ length: n }, (_, i) => Math.min(dur - 0.001, (i + 0.5) * dur / n));
+    // 1. Weg: gezielt zu jedem Zeitpunkt springen
+    let seekOk = true;
+    for (let i = 0; i < n; i++) {
+      if (cancelled()) throw new Error('abort');
+      const t = times[i];
+      if (Math.abs(v.currentTime - t) > 0.0005) {
+        try { const p = wait('seeked', i === 0 ? 10000 : 6000, 'seek'); v.currentTime = t; await p; }
+        catch (e) { if (e.message !== 'seek') throw e; seekOk = false; break; }
+      }
+      await presented(250);
+      await grab();
+    }
+    // 2. Weg (falls Springen hängt, z. B. bei manchen iPhone-Videos): Video abspielen und unterwegs Bilder greifen
+    if (!seekOk) {
+      if (onStatus) onStatus('Video wird abgespielt und dabei zerlegt …');
+      try { v.currentTime = 0; } catch (e) {}
+      out.length = 0;
+      await new Promise((res, rej) => {
+        let idx = 0, busy = false, stop = false;
+        const fin = (err) => { if (stop) return; stop = true; clearInterval(iv); v.pause(); err ? rej(err) : res(); };
+        const tick = async () => {
+          if (stop || busy) return;
+          if (cancelled()) return fin(new Error('abort'));
+          busy = true;
+          try {
+            const now = v.currentTime;
+            if (idx < n && now >= times[idx] - 0.5 / perSec) {
+              while (idx < n && times[idx] <= now + 0.5 / perSec) idx++;
+              await grab();
+            }
+            if (idx >= n || v.ended) fin();
+          } catch (e) { fin(e); }
+          busy = false;
+          if (!stop && v.requestVideoFrameCallback) v.requestVideoFrameCallback(tick);
+        };
+        const iv = setInterval(() => { if (!v.requestVideoFrameCallback) tick(); }, 15);
+        v.addEventListener('ended', () => setTimeout(() => fin(), 50), { once: true });
+        v.addEventListener('error', () => fin(new Error(videoError(v))), { once: true });
+        if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(tick);
+        const p = v.play(); if (p && p.catch) p.catch((e) => fin(new Error('Abspielen nicht möglich: ' + e.message)));
+      });
+      if (out.length < 2) throw new Error('Aus dem Video konnten keine Bilder gelesen werden');
     }
     E.free(c);
     return { frames: out, duration: dur };
-  } finally { v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url); }
+  } finally {
+    try { v.pause(); } catch (e) {}
+    v.removeAttribute('src'); v.load(); v.remove(); URL.revokeObjectURL(url);
+  }
+}
+function videoError(v) {
+  const c = v.error && v.error.code;
+  return c === 4 ? 'Dieses Videoformat wird vom Browser nicht unterstützt' : c === 3 ? 'Das Video ist beschädigt oder kann nicht dekodiert werden'
+    : c === 2 ? 'Lesefehler' : 'Video nicht lesbar';
 }
