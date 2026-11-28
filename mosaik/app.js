@@ -40,7 +40,7 @@ const DEF = {
   raster: { format: 'auto', autoCols: true, cols: 8, sort: 'zufall', big: 0, gap: 0.04, radius: 0, bg: '#ffffff' },
   form: { format: 'auto', shape: 'herz', text: 'LOVE', cols: 36, sort: 'zufall', threshold: 0.5, invert: false, gap: 0.06, radius: 0.12, bg: '#ffffff' },
   flip: { src: 'fotos', order: 'datum', fps: 8, format: '4:5', fit: 'fill', fade: false, date: true, loops: 1, bg: '#000000', out: 'video', vres: 1080,
-    vper: 12, mdur: 1.2, mhold: 0.6, mloop: true, morder: 'auswahl', paper: false, sound: true, life: 0.6 },
+    vper: 12, mdur: 1.2, mhold: 0.6, mloop: true, morder: 'auswahl', paper: false, sound: true, life: 0.6, thumb: true },
   haupt: { format: 'auto', cols: 60, variety: 0.5, spacing: 2, color: 0.3, alpha: 0.12, gap: 0, radius: 0, bg: '#ffffff' },
 };
 function loadSettings() {
@@ -648,10 +648,11 @@ function buildModeUI() {
       if (!VD.stills) g.append(segment('Bilder aus dem Video', [[6, '6 pro s'], [12, '12 pro s'], [24, '24 pro s']], () => m.vper, (v) => { m.vper = +v; if (VD.file) loadVideo(VD.file); }));
       g.append(slider('Tempo', { min: 1, max: 30, get: () => m.fps, set: (v) => m.fps = v, fmt: (v) => `${v} Bilder/s` + (VD.stills ? '' : v === m.vper ? ' (Echtzeit)' : v < m.vper ? ' (Zeitlupe)' : ' (Zeitraffer)') }));
       g.append(segment('Bildausschnitt', [['fill', 'Füllen'], ['ganz', 'Ganzes Bild']], () => m.fit, (v) => m.fit = v));
-      g.append(toggle('Echtes Daumenkino', () => m.paper, (v) => { m.paper = v; if (v && m.sound) ensureAudio(); buildModeUI(); }, 'Papierblätter klappen weg und rasten mit Klacken ein, das Tempo ist leicht unregelmäßig'));
+      g.append(toggle('Echtes Daumenkino', () => m.paper, (v) => { m.paper = v; if (v && m.sound) ensureAudio(); buildModeUI(); }, 'Geklammerter Papierblock: Der Daumen biegt die Ecke hoch, die Blätter schnellen einzeln weg, das Tempo ist leicht unregelmäßig'));
       if (m.paper) {
         g.append(toggle('Blättergeräusch', () => m.sound, (v) => { m.sound = v; if (v) ensureAudio(); }, 'In der Vorschau und im Video'));
-        g.append(slider('Lebendigkeit', { min: 0.2, max: 1, step: 0.05, get: () => m.life, set: (v) => m.life = v, fmt: pct, sub: 'Wie stark Blätter kippen, hängen bleiben und durchscheinen' }));
+        g.append(toggle('Daumen zeigen', () => m.thumb !== false, (v) => m.thumb = v, 'Ein angedeuteter Daumen hält die Ecke'));
+        g.append(slider('Lebendigkeit', { min: 0.2, max: 1, step: 0.05, get: () => m.life, set: (v) => m.life = v, fmt: pct, sub: 'Wie weit sich die Blätter biegen, wie oft eins am Daumen hängen bleibt' }));
       } else g.append(toggle('Überblenden', () => m.fade, (v) => m.fade = v, 'Weicher Übergang statt hartem Schnitt'));
       note.append(h('p', { class: 'note' }, 'Live Photo: Das iPhone gibt an Web-Apps nur das Standbild weiter. Darum das Live Photo in der Fotos-App öffnen, auf Teilen tippen und „Als Video sichern“ wählen, danach hier das neue Video auswählen. Mehrere Fotos auf einmal (z. B. Serienbilder) werden zu je einem Bild. Aus 3 Sekunden Live Photo werden bei 12 pro s 36 Bilder, also 3 Seiten zum Ausdrucken.'));
       return;
@@ -675,10 +676,11 @@ function buildModeUI() {
     g.append(segment('Reihenfolge', [['datum', 'Datum'], ['auswahl', 'Auswahl'], ['farbe', 'Farbe'], ['zufall', 'Zufall']], () => m.order, (v) => m.order = v));
     g.append(slider('Tempo', { min: 1, max: 24, get: () => m.fps, set: (v) => m.fps = v, fmt: (v) => `${v} Bild${v > 1 ? 'er' : ''}/s`, sub: 'Für ein echtes Daumenkino-Gefühl 8–12 Bilder pro Sekunde' }));
     g.append(segment('Bildausschnitt', [['fill', 'Füllen'], ['ganz', 'Ganzes Foto']], () => m.fit, (v) => m.fit = v));
-    g.append(toggle('Echtes Daumenkino', () => m.paper, (v) => { m.paper = v; if (v && m.sound) ensureAudio(); buildModeUI(); }, 'Papierblätter klappen weg und rasten mit Klacken ein, das Tempo ist leicht unregelmäßig'));
+    g.append(toggle('Echtes Daumenkino', () => m.paper, (v) => { m.paper = v; if (v && m.sound) ensureAudio(); buildModeUI(); }, 'Geklammerter Papierblock: Der Daumen biegt die Ecke hoch, die Blätter schnellen einzeln weg, das Tempo ist leicht unregelmäßig'));
   if (m.paper) {
     g.append(toggle('Blättergeräusch', () => m.sound, (v) => { m.sound = v; if (v) ensureAudio(); }, 'In der Vorschau und im Video'));
-    g.append(slider('Lebendigkeit', { min: 0.2, max: 1, step: 0.05, get: () => m.life, set: (v) => m.life = v, fmt: pct, sub: 'Wie stark Blätter kippen, hängen bleiben und durchscheinen' }));
+    g.append(toggle('Daumen zeigen', () => m.thumb !== false, (v) => m.thumb = v, 'Ein angedeuteter Daumen hält die Ecke'));
+    g.append(slider('Lebendigkeit', { min: 0.2, max: 1, step: 0.05, get: () => m.life, set: (v) => m.life = v, fmt: pct, sub: 'Wie weit sich die Blätter biegen, wie oft eins am Daumen hängen bleibt' }));
   } else g.append(toggle('Überblenden', () => m.fade, (v) => m.fade = v, 'Weicher Übergang statt hartem Schnitt'));
     g.append(toggle('Datum einblenden', () => m.date, (v) => m.date = v, 'Aufnahmedatum unten rechts'));
     if (m.order === 'zufall') g.append(link('Neu mischen', reshuffle, h('span', { class: 'chev' }, '⟳')));
@@ -1092,7 +1094,7 @@ function flipCount() {
 function flipPaper() { return S.flip.src !== 'morph' && S.flip.paper; }
 function flipOpts() {
   const m = S.flip;
-  return { fit: m.src === 'morph' ? 'fill' : m.fit, date: m.src === 'fotos' && m.date, bg: m.bg, fade: m.src !== 'morph' && !m.paper && m.fade };
+  return { fit: m.src === 'morph' ? 'fill' : m.fit, date: m.src === 'fotos' && m.date, bg: flipPaper() ? F.PAPER : m.bg, fade: m.src !== 'morph' && !m.paper && m.fade };
 }
 // Ton für die Vorschau: iOS erlaubt Audio erst nach einer Berührung
 const PA = { actx: null };
@@ -1187,9 +1189,9 @@ function flipTick(now) {
   const k = lo, u = el - FL.cum[k], d = FL.durs[k];
   for (let j = 1; j <= 6; j++) flipComposed((k + j) % n);
   if (paper) {
-    F.drawPaper(x, FL.W, FL.H, { cur: flipImg(k), prev: n > 1 ? flipImg(k - 1) : null, next: n > 1 ? flipImg(k + 1) : null, u, d, k, total: n, life: m.life, bg: m.bg });
+    F.drawPaper(x, FL.W, FL.H, { cur: flipImg(k), prev: n > 1 ? flipImg(k - 1) : null, next: n > 1 ? flipImg(k + 1) : null, u, d, k, total: n, life: m.life, bg: m.bg, thumb: m.thumb !== false });
     if (k !== FL.k && FL.playing && m.sound && PA.actx && PA.actx.state === 'running')
-      F.paperClick(PA.actx, PA.actx.destination, PA.actx.currentTime + Math.max(0, F.flipMs(d) - u) / 1000, k);
+      F.paperClick(PA.actx, PA.actx.destination, PA.actx.currentTime + (F.soundAt(d) - u) / 1000, k);
   } else {
     const fadeMs = o.fade ? Math.min(d * 0.6, 450) : 0;
     if (k !== FL.k || (FL.playing && fadeMs && u < fadeMs + 20)) {
@@ -1358,14 +1360,14 @@ async function exportFlip() {
       const N = n * m.loops, paper = flipPaper();
       const durs = paper ? F.paperDurations(N, fps, m.life, S.seed) : new Float64Array(N).fill(1000 / fps);
       const paint = paper
-        ? (x, k, u, d, img) => F.drawPaper(x, W, H, { cur: img(0), prev: k > 0 ? img(-1) : null, next: img(1), u, d, k: k % n, total: n, life: m.life, bg: m.bg })
+        ? (x, k, u, d, img) => F.drawPaper(x, W, H, { cur: img(0), prev: k > 0 ? img(-1) : null, next: img(1), u, d, k: k % n, total: n, life: m.life, bg: m.bg, thumb: m.thumb !== false })
         : (x, k, u, d, img) => {
           const cur = img(0), prev = k > 0 ? img(-1) : null, fadeMs = o.fade ? Math.min(d * 0.6, 450) : 0;
           if (prev && fadeMs && u < fadeMs) { x.globalAlpha = 1; x.drawImage(prev, 0, 0, W, H); x.globalAlpha = u / fadeMs; x.drawImage(cur, 0, 0, W, H); x.globalAlpha = 1; }
           else x.drawImage(cur, 0, 0, W, H);
         };
       const { blob, mime } = await F.recordVideo({ W, H, N, count: n, durs, getFrame, paint,
-        sound: paper && m.sound ? F.paperClick : null, soundAt: F.flipMs,
+        sound: paper && m.sound ? F.paperClick : null, soundAt: F.soundAt,
         onProgress: (p) => P.set(0.4 + 0.6 * p, `Aufnahme (Echtzeit): ${Math.round(p * 100)} %`), isCancelled: () => P.cancelled });
       P.close();
       const ext = mime.includes('mp4') ? 'mp4' : 'webm';

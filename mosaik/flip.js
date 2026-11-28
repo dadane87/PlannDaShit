@@ -147,8 +147,9 @@ export async function recordVideo({ W, H, N, count, durs, getFrame, paint, sound
   return { blob: new Blob(chunks, { type: type.split(';')[0] }), mime: type };
 }
 
-/* ── „Echtes Daumenkino“: Papier, wegklappende Blätter, Klatschen ── */
-// Ungleichmäßiges Tempo: leichte Schwankung, ab und zu bleibt ein Blatt hängen und die nächsten rutschen schneller
+/* ── „Echtes Daumenkino“: geklammerter Papierblock, Daumen an der Ecke, Blätter biegen sich hoch und schnellen weg ── */
+export const PAPER = '#f7f4ee';
+// Ungleichmäßiges Tempo: leichte Schwankung, ab und zu bleibt ein Blatt am Daumen hängen und die nächsten rutschen schneller
 export function paperDurations(N, fps, life, seed) {
   const r = E.rng(seed), base = 1000 / fps, out = new Float64Array(N);
   let catchup = 0;
@@ -159,7 +160,9 @@ export function paperDurations(N, fps, life, seed) {
   }
   return out;
 }
-export const flipMs = (d) => Math.min(d * 0.5, 120);    // Dauer des Wegklappens
+export const flipMs = (d) => Math.min(d * 0.72, 140);   // Dauer, bis ein Blatt vom Daumen weggeschnellt ist
+const SNAP_PRE = 0.04;                                   // s: Rascheln vor dem Klatschen im Geräusch
+export const soundAt = (d) => Math.max(0, flipMs(d) - SNAP_PRE * 1000);
 
 let GRAIN = null;
 function grain(ctx) {
@@ -171,95 +174,222 @@ function grain(ctx) {
   return ctx.createPattern(GRAIN, 'repeat');
 }
 export function paperGeom(W, H) {
-  const s = Math.min(W, H), m = Math.round(s * 0.05), st = Math.max(3, Math.round(s * 0.024));
-  const card = { x: m, y: Math.round(m * 0.8), w: W - 2 * m - st, h: H - Math.round(m * 1.6) - st };
-  const pad = Math.round(s * 0.03);
-  return { s, st, card, ph: { x: card.x + pad, y: card.y + pad, w: card.w - 2 * pad, h: card.h - 2 * pad } };
+  const s = Math.min(W, H), st = Math.max(4, Math.round(s * 0.03));
+  const mx = Math.round(s * 0.075), my = Math.round(s * 0.06);
+  const card = { x: mx, y: my, w: W - mx - Math.round(s * 0.085) - st, h: H - 2 * my - st };
+  const bw = Math.round(card.w * 0.12), pad = Math.round(s * 0.024);   // Bindestreifen links wie auf dem Druckbogen
+  return { s, st, bw, card, ph: { x: card.x + bw + Math.round(pad * 0.5), y: card.y + pad, w: card.w - bw - Math.round(pad * 1.5), h: card.h - 2 * pad } };
 }
-function drawCard(ctx, g, im, opts) {
-  const { card, ph } = g;
-  ctx.fillStyle = '#f7f4ee'; ctx.fillRect(card.x, card.y, card.w, card.h);
-  if (im) { ctx.save(); ctx.beginPath(); ctx.rect(ph.x, ph.y, ph.w, ph.h); ctx.clip(); drawPhoto(ctx, { img: im, w: im.width, h: im.height }, ph.x, ph.y, ph.w, ph.h, 'fill'); ctx.restore(); }
-  if (opts && opts.ghost && opts.ghostA > 0) {
-    ctx.save(); ctx.globalAlpha = opts.ghostA; ctx.beginPath(); ctx.rect(ph.x, ph.y, ph.w, ph.h); ctx.clip();
-    drawPhoto(ctx, { img: opts.ghost, w: opts.ghost.width, h: opts.ghost.height }, ph.x, ph.y, ph.w, ph.h, 'fill'); ctx.restore();
+function photoInto(ctx, g, im) {
+  const { ph } = g;
+  ctx.save(); ctx.beginPath(); ctx.rect(ph.x, ph.y, ph.w, ph.h); ctx.clip();
+  drawPhoto(ctx, { img: im, w: im.width, h: im.height }, ph.x, ph.y, ph.w, ph.h, 'fill'); ctx.restore();
+}
+function drawCard(ctx, g, im, o = {}) {
+  const { card, bw, s } = g;
+  ctx.fillStyle = PAPER; ctx.fillRect(card.x, card.y, card.w, card.h);
+  ctx.fillStyle = 'rgba(120,110,95,.07)'; ctx.fillRect(card.x, card.y, bw, card.h);
+  if (o.no != null) {
+    const fs = Math.max(8, Math.round(s * 0.032));
+    ctx.save(); ctx.font = `700 ${fs}px -apple-system, "Helvetica Neue", Arial, sans-serif`;
+    ctx.fillStyle = 'rgba(90,84,74,.5)'; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText(String(o.no), card.x + bw / 2, card.y + card.h - s * 0.04); ctx.restore();
   }
+  if (im) photoInto(ctx, g, im);
+  if (o.ghost && o.ghostA > 0) { ctx.save(); ctx.globalAlpha = o.ghostA; photoInto(ctx, g, o.ghost); ctx.restore(); }
   ctx.save(); ctx.globalCompositeOperation = 'multiply'; ctx.globalAlpha = 0.5;
   ctx.fillStyle = grain(ctx); ctx.fillRect(card.x, card.y, card.w, card.h); ctx.restore();
-  ctx.strokeStyle = 'rgba(70,60,45,.22)'; ctx.lineWidth = 1; ctx.strokeRect(card.x + 0.5, card.y + 0.5, card.w - 1, card.h - 1);
+  ctx.strokeStyle = 'rgba(70,60,45,.13)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(card.x + bw + 0.5, card.y); ctx.lineTo(card.x + bw + 0.5, card.y + card.h); ctx.stroke();
+  ctx.strokeStyle = 'rgba(70,60,45,.22)'; ctx.strokeRect(card.x + 0.5, card.y + 0.5, card.w - 1, card.h - 1);
 }
-/* Ein Bild des Papier-Daumenkinos. o = {cur, prev, next, u, d, k, total, life, bg} */
+// Polygon an einer Geraden (Punkt M, Normale n) abschneiden; pos: Seite, in die n zeigt
+function halfPoly(pts, M, n, pos) {
+  const out = [], side = (p) => ((p[0] - M[0]) * n[0] + (p[1] - M[1]) * n[1]) * (pos ? 1 : -1);
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length], sa = side(a), sb = side(b);
+    if (sa >= 0) out.push(a);
+    if ((sa >= 0) !== (sb >= 0)) { const t = sa / (sa - sb); out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); }
+  }
+  return out;
+}
+function pathPoly(ctx, P) { ctx.beginPath(); P.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); }
+function rrect(ctx, x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+/* Blatt „top“ biegt sich an der Ecke unten rechts (unter dem Daumen) hoch, darunter liegt „under“.
+   P = wohin die Ecke gerade gewandert ist. Der umgeschlagene Teil zeigt die Rückseite mit durchscheinendem Motiv. */
+function drawCurl(ctx, g, top, under, P, o) {
+  const { card, s } = g, C = [card.x + card.w, card.y + card.h];
+  const dx = C[0] - P[0], dy = C[1] - P[1], L = Math.hypot(dx, dy);
+  if (L < 1) { drawCard(ctx, g, top, { no: o.noTop }); return; }
+  const n = [dx / L, dy / L], M = [(C[0] + P[0]) / 2, (C[1] + P[1]) / 2], a = o.a;
+  const rect = [[card.x, card.y], [C[0], card.y], C, [card.x, C[1]]];
+  const flat = halfPoly(rect, M, n, false), lifted = halfPoly(rect, M, n, true);
+  const dm = M[0] * n[0] + M[1] * n[1];
+  const refl = (p) => { const k = 2 * (p[0] * n[0] + p[1] * n[1] - dm); return [p[0] - k * n[0], p[1] - k * n[1]]; };
+  const flap = lifted.map(refl);
+  // 1) darunterliegendes Blatt, mit Schatten des hochstehenden Blatts
+  drawCard(ctx, g, under, { no: o.noUnder, ghost: o.ghost, ghostA: o.ghostA });
+  if (lifted.length > 2) {
+    ctx.save(); pathPoly(ctx, lifted); ctx.clip();
+    const sd = s * 0.1, gr = ctx.createLinearGradient(M[0], M[1], M[0] + n[0] * sd, M[1] + n[1] * sd);
+    gr.addColorStop(0, `rgba(0,0,0,${0.4 * a})`); gr.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = gr; ctx.fillRect(card.x, card.y, card.w, card.h); ctx.restore();
+  }
+  // 2) flach liegender Teil des oberen Blatts, am Knick leicht gewölbt
+  if (flat.length > 2) {
+    ctx.save(); pathPoly(ctx, flat); ctx.clip(); drawCard(ctx, g, top, { no: o.noTop });
+    const sd = s * 0.045, gr = ctx.createLinearGradient(M[0], M[1], M[0] - n[0] * sd, M[1] - n[1] * sd);
+    gr.addColorStop(0, 'rgba(0,0,0,.2)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = gr; ctx.fillRect(card.x, card.y, card.w, card.h); ctx.restore();
+  }
+  // 3) hochgebogener Teil: Rückseite des Blatts
+  if (flap.length > 2 && a > 0.01) {
+    let dmax = 1; for (const p of flap) dmax = Math.max(dmax, dm - (p[0] * n[0] + p[1] * n[1]));
+    // das Blatt hebt sich zum Betrachter, statt über die Klammer zu rutschen
+    ctx.save(); ctx.beginPath(); ctx.rect(card.x + g.bw * 0.5, -W_BIG, W_BIG, 2 * W_BIG); ctx.clip();
+    ctx.save(); ctx.globalAlpha = a;
+    ctx.shadowColor = `rgba(0,0,0,${0.35 * a})`; ctx.shadowBlur = s * 0.035; ctx.shadowOffsetX = -s * 0.008; ctx.shadowOffsetY = s * 0.012;
+    pathPoly(ctx, flap); ctx.fillStyle = '#eee8dd'; ctx.fill();
+    ctx.shadowColor = 'transparent'; ctx.clip();
+    if (top) {        // Motiv scheint spiegelverkehrt durch das Papier
+      ctx.save(); ctx.transform(1 - 2 * n[0] * n[0], -2 * n[0] * n[1], -2 * n[0] * n[1], 1 - 2 * n[1] * n[1], 2 * dm * n[0], 2 * dm * n[1]);
+      ctx.globalAlpha = a * 0.13; photoInto(ctx, g, top); ctx.restore();
+    }
+    const gr = ctx.createLinearGradient(M[0], M[1], M[0] - n[0] * dmax, M[1] - n[1] * dmax);
+    gr.addColorStop(0, 'rgba(0,0,0,.26)'); gr.addColorStop(0.3, 'rgba(255,255,255,.2)'); gr.addColorStop(1, 'rgba(0,0,0,.07)');
+    ctx.fillStyle = gr; ctx.fillRect(-W_BIG, -W_BIG, 2 * W_BIG, 2 * W_BIG);
+    ctx.restore();
+    ctx.globalAlpha = a; pathPoly(ctx, flap); ctx.strokeStyle = 'rgba(70,60,45,.28)'; ctx.lineWidth = 1; ctx.stroke(); ctx.restore();
+  }
+}
+const W_BIG = 1e5;
+// Foldback-Klammer links über dem Bindestreifen
+function drawClip(ctx, g) {
+  const { card, bw, s } = g, cw = Math.max(bw * 0.9, s * 0.05), ch = Math.min(card.h * 0.42, s * 0.32);
+  const x = card.x - s * 0.012, y = card.y + card.h / 2 - ch / 2, wx = card.x - s * 0.055;
+  ctx.save();
+  ctx.lineWidth = Math.max(1.5, s * 0.008); ctx.strokeStyle = '#c3c6cc'; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.shadowColor = 'rgba(0,0,0,.3)'; ctx.shadowBlur = s * 0.01; ctx.shadowOffsetY = s * 0.004;
+  ctx.beginPath(); ctx.moveTo(x + cw * 0.3, y + ch * 0.18); ctx.lineTo(wx, y + ch * 0.3); ctx.lineTo(wx, y + ch * 0.7); ctx.lineTo(x + cw * 0.3, y + ch * 0.82); ctx.stroke();
+  ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = s * 0.025; ctx.shadowOffsetX = s * 0.004; ctx.shadowOffsetY = s * 0.008;
+  const gr = ctx.createLinearGradient(x, 0, x + cw, 0); gr.addColorStop(0, '#3a3c41'); gr.addColorStop(0.55, '#1d1e22'); gr.addColorStop(1, '#2c2e33');
+  rrect(ctx, x, y, cw, ch, s * 0.012); ctx.fillStyle = gr; ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = 'rgba(255,255,255,.16)'; ctx.lineWidth = Math.max(1, s * 0.003);
+  ctx.beginPath(); ctx.moveTo(x + cw * 0.78, y + s * 0.015); ctx.lineTo(x + cw * 0.78, y + ch - s * 0.015); ctx.stroke();
+  ctx.restore();
+}
+// Angedeuteter Daumen an der Ecke unten rechts: hält den Stapel gespannt
+function drawThumb(ctx, g, press, lift) {
+  const { card, s } = g, wd = s * 0.19, len = s * 0.6;
+  const tx = card.x + card.w - s * 0.07 - s * 0.006 * press + s * 0.012 * lift, ty = card.y + card.h - s * 0.075 + s * 0.005 * press;
+  ctx.save(); ctx.translate(tx, ty); ctx.rotate(0.68);
+  const shape = () => {
+    ctx.beginPath(); ctx.moveTo(len, -wd * 0.5); ctx.lineTo(wd * 0.55, -wd * 0.46);
+    ctx.bezierCurveTo(wd * 0.12, -wd * 0.44, 0, -wd * 0.2, 0, 0);
+    ctx.bezierCurveTo(0, wd * 0.22, wd * 0.14, wd * 0.48, wd * 0.6, wd * 0.5);
+    ctx.lineTo(len, wd * 0.56); ctx.closePath();
+  };
+  ctx.shadowColor = 'rgba(0,0,0,.38)'; ctx.shadowBlur = s * 0.04; ctx.shadowOffsetX = -s * 0.012; ctx.shadowOffsetY = s * 0.016;
+  const sk = ctx.createLinearGradient(0, -wd * 0.5, 0, wd * 0.56);
+  sk.addColorStop(0, '#f2c9ad'); sk.addColorStop(0.45, '#e4ad8e'); sk.addColorStop(1, '#bf7f62');
+  shape(); ctx.fillStyle = sk; ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = 'rgba(120,64,44,.35)'; ctx.lineWidth = Math.max(1, s * 0.003); ctx.stroke();
+  // Nagel
+  const nx = wd * 0.1, nl = wd * 0.62, nw = wd * 0.58;
+  const ng = ctx.createLinearGradient(0, -nw / 2, 0, nw / 2); ng.addColorStop(0, '#fbe6dc'); ng.addColorStop(1, '#ecc3b2');
+  ctx.beginPath(); ctx.moveTo(nx + nl, -nw / 2); ctx.lineTo(nx + nw * 0.45, -nw / 2);
+  ctx.bezierCurveTo(nx, -nw / 2, nx, nw / 2, nx + nw * 0.45, nw / 2); ctx.lineTo(nx + nl, nw / 2);
+  ctx.quadraticCurveTo(nx + nl + nw * 0.18, 0, nx + nl, -nw / 2); ctx.closePath();
+  ctx.fillStyle = ng; ctx.fill(); ctx.strokeStyle = 'rgba(150,86,66,.4)'; ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = Math.max(1, s * 0.004);
+  ctx.beginPath(); ctx.moveTo(nx + nw * 0.35, -nw * 0.3); ctx.lineTo(nx + nl * 0.8, -nw * 0.3); ctx.stroke();
+  // Gelenkfalten
+  ctx.strokeStyle = 'rgba(130,70,50,.28)'; ctx.lineWidth = Math.max(1, s * 0.003);
+  for (const f of [1.75, 1.9]) { ctx.beginPath(); ctx.moveTo(wd * f, -wd * 0.3); ctx.quadraticCurveTo(wd * (f - 0.08), 0, wd * f, wd * 0.3); ctx.stroke(); }
+  ctx.restore();
+}
+/* Ein Bild des Papier-Daumenkinos. o = {cur, prev, next, u, d, k, total, life, bg, thumb} */
 export function drawPaper(ctx, W, H, o) {
-  const g = paperGeom(W, H), { card, st, s } = g, life = o.life;
+  const g = paperGeom(W, H), { card, st, s } = g, life = o.life, C = [card.x + card.w, card.y + card.h];
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
   ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
   ctx.fillStyle = o.bg; ctx.fillRect(0, 0, W, H);
-  // Blattstapel: wird beim Durchblättern dünner
-  const L = 1 + Math.round(5 * Math.max(0, 1 - o.k / Math.max(1, o.total)));
-  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = s * 0.03; ctx.shadowOffsetY = s * 0.008;
-  ctx.fillStyle = '#ddd6c9'; ctx.fillRect(card.x + st, card.y + st, card.w, card.h); ctx.restore();
+  // Blattstapel unter dem obersten Blatt: wird beim Durchblättern dünner
+  const rem = Math.max(0.3, 1 - o.k / Math.max(1, o.total)), sd = st * rem, L = Math.max(2, Math.round(7 * rem));
+  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.4)'; ctx.shadowBlur = s * 0.035; ctx.shadowOffsetY = s * 0.01;
+  ctx.fillStyle = '#d9d2c4'; ctx.fillRect(card.x + sd, card.y + sd, card.w, card.h); ctx.restore();
   for (let i = L; i >= 1; i--) {
-    const off = st * i / L;
-    ctx.fillStyle = i % 2 ? '#ebe6dc' : '#e2dccf'; ctx.fillRect(card.x + off, card.y + off, card.w, card.h);
-    ctx.strokeStyle = 'rgba(70,60,45,.25)'; ctx.lineWidth = 1; ctx.strokeRect(card.x + off + 0.5, card.y + off + 0.5, card.w - 1, card.h - 1);
+    const off = sd * i / L;
+    ctx.fillStyle = i % 2 ? '#ebe6dc' : '#ded7c9'; ctx.fillRect(card.x + off, card.y + off, card.w, card.h);
+    ctx.strokeStyle = 'rgba(70,60,45,.22)'; ctx.lineWidth = 1; ctx.strokeRect(card.x + off + 0.5, card.y + off + 0.5, card.w - 1, card.h - 1);
   }
-  const f = flipMs(o.d), cy = card.y + card.h / 2;
+  const f = flipMs(o.d), no = o.k + 1;
+  let press = 0, lift = 0;
   if (o.prev && o.u < f) {
-    // 1) neue Seite liegt schon da, das nächste Motiv schimmert durch, Schatten des wegklappenden Blatts
-    const p = Math.pow(o.u / f, 1.35);
-    drawCard(ctx, g, o.cur, { ghost: o.next, ghostA: 0.12 * life * (1 - p) });
-    const ex = card.x + card.w * Math.cos(p * Math.PI / 2);
-    const sg = ctx.createLinearGradient(card.x, 0, Math.min(card.x + card.w, ex + s * 0.12), 0);
-    sg.addColorStop(0, 'rgba(0,0,0,0)'); sg.addColorStop(0.75, `rgba(0,0,0,${0.32 * (1 - p)})`); sg.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = sg; ctx.fillRect(card.x, card.y, card.w, card.h);
-    // 2) altes Blatt klappt an der Bindung (links) weg: wird schmal, rechte Kante hebt sich, Bewegungsunschärfe
-    const steps = [[0.16, 0.22], [0.08, 0.3], [0, 1]];
-    for (const [back, a] of steps) {
-      const q = Math.max(0, p - back * life), sx = Math.max(0.02, Math.cos(q * Math.PI / 2));
-      const b = -0.1 * life * Math.sin(q * Math.PI) * (card.h / card.w), dS = 1 - 0.04 * life * Math.sin(q * Math.PI);
-      ctx.save(); ctx.globalAlpha = a;
-      ctx.setTransform(sx, b, 0, dS, card.x - sx * card.x, cy - dS * cy - b * card.x);
-      drawCard(ctx, g, o.prev, null);
-      ctx.fillStyle = `rgba(0,0,0,${0.4 * q})`; ctx.fillRect(card.x, card.y, card.w, card.h);
-      ctx.restore();
-    }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    // Blatt entwischt dem Daumen: Ecke schnellt nach oben links, Rückseite wird sichtbar, dann ist es weg
+    const t = o.u / f, e = 1 - Math.pow(1 - t, 1.35);
+    const xe = 2 * card.x - C[0] - s * 0.06;   // Knick wandert bis über die Bindung, dann ist das Blatt ganz weg
+    const P = [C[0] + (xe - C[0]) * e, C[1] - card.h * ((0.12 + 0.3 * life) * Math.sin(Math.PI * e) + 0.08 * e)];
+    const a = e < 0.62 ? 1 : Math.max(0, 1 - (e - 0.62) / 0.33);
+    drawCurl(ctx, g, o.prev, o.cur, P, { a, noTop: no - 1, noUnder: no, ghost: o.next, ghostA: 0.1 * life * (1 - t) });
+    press = Math.sin(Math.PI * t);
   } else {
-    // 3) „Klatsch“: Blatt rastet mit kleinem Ruck ein und wölbt sich kurz
+    // Blatt schlägt auf und federt kurz nach
     const q = (o.u - f) / 80;
-    let ty = 0, sy = 1, sx = 1, b = 0;
-    if (o.prev && q >= 0 && q < 1) { const j = Math.sin(q * Math.PI) * (1 - q); ty = s * 0.007 * life * j; sy = 1 - 0.012 * life * j; }
-    // Spannung: kurz bevor das Blatt entwischt, hebt sich die rechte Kante leicht
-    const pre = o.next ? (o.u - o.d * 0.84) / (o.d * 0.16) : -1;
-    if (pre > 0) { sx = 1 - 0.035 * life * pre; b = -0.05 * life * pre * (card.h / card.w); }
-    ctx.setTransform(sx, b, 0, sy, card.x - sx * card.x, cy - sy * cy - b * card.x + ty);
-    drawCard(ctx, g, o.cur, null);
-    if (pre > 0) { ctx.fillStyle = `rgba(0,0,0,${0.08 * pre * life})`; ctx.fillRect(card.x, card.y, card.w, card.h); }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const ty = o.prev && q >= 0 && q < 1 ? s * 0.006 * life * Math.sin(q * Math.PI) * (1 - q) : 0;
+    // Spannung: kurz bevor das Blatt entwischt, biegt der Daumen die Ecke hoch, das nächste Bild blitzt darunter auf
+    const ps = Math.max(f + 15, o.d * 0.75), pre = o.next && ps < o.d - 5 ? (o.u - ps) / (o.d - ps) : -1;
+    ctx.save(); ctx.translate(0, ty);
+    if (pre > 0) {
+      const pe = pre * pre, P = [C[0] - s * (0.06 + 0.08 * life) * pe, C[1] - s * (0.09 + 0.12 * life) * pe];
+      drawCurl(ctx, g, o.cur, o.next, P, { a: 1, noTop: no, noUnder: no + 1 });
+      lift = pe;
+    } else drawCard(ctx, g, o.cur, { no });
+    ctx.restore();
   }
+  drawClip(ctx, g);
+  if (o.thumb !== false) drawThumb(ctx, g, press, lift);
 }
 
-/* Trockenes Klacken eines Papierblatts, rein synthetisch (WebAudio) */
-let CLICKS = null;
+/* Blättergeräusch: leises Rascheln, während das Blatt vom Daumen rutscht, dann ein trockenes, helles Klatschen.
+   Rein synthetisch (WebAudio). when = Start des Geräuschs, das Klatschen folgt nach SNAP_PRE. */
+let FLAPS = null;
 export function paperClick(actx, dest, when, k) {
-  if (!CLICKS || CLICKS.sr !== actx.sampleRate) {
-    const sr = actx.sampleRate, r = E.rng(5); CLICKS = { sr, bufs: [] };
-    for (let v = 0; v < 6; v++) {
-      const len = Math.round(sr * 0.06), buf = actx.createBuffer(1, len, sr), d = buf.getChannelData(0);
-      const fr = 120 + r() * 60, dk = 70 + r() * 40;
+  if (!FLAPS || FLAPS.sr !== actx.sampleRate) {
+    const sr = actx.sampleRate, r = E.rng(5); FLAPS = { sr, bufs: [] };
+    for (let v = 0; v < 8; v++) {
+      const len = Math.round(sr * (SNAP_PRE + 0.07)), buf = actx.createBuffer(1, len, sr), d = buf.getChannelData(0);
+      const s0 = Math.round(sr * (SNAP_PRE + (r() - 0.5) * 0.006)), snapK = 260 + r() * 140, amp = 0.75 + r() * 0.25;
+      let lp = 0, hpPrev = 0, hpOut = 0;
       for (let i = 0; i < len; i++) {
-        const t = i / sr;
-        d[i] = (r() * 2 - 1) * Math.exp(-t * dk) * 0.8 + Math.sin(2 * Math.PI * fr * t) * Math.exp(-t * 55) * 0.6;
+        const wn = r() * 2 - 1;
+        // Rascheln: gefiltertes Rauschen, schwillt an, flattert (Papierkante streift am Daumen)
+        lp += 0.35 * (wn - lp);
+        const rustleEnv = i < s0 ? Math.pow(i / s0, 1.6) * (0.75 + 0.25 * Math.sin(i / sr * 2 * Math.PI * (180 + v * 23))) : Math.exp(-(i - s0) / sr * 90);
+        let x = lp * rustleEnv * 0.22;
+        // Klatschen: sehr kurzer, breitbandiger Knack mit etwas Körper
+        if (i >= s0) { const t = (i - s0) / sr; x += wn * Math.exp(-t * snapK) * amp + (r() * 2 - 1) * Math.exp(-t * 60) * 0.08; }
+        // tiefe Anteile weg (sonst klingt es nach Klopfen)
+        hpOut = 0.97 * (hpOut + x - hpPrev); hpPrev = x;
+        d[i] = hpOut;
       }
-      CLICKS.bufs.push(buf);
+      FLAPS.bufs.push(buf);
     }
   }
-  const src = actx.createBufferSource(); src.buffer = CLICKS.bufs[k % CLICKS.bufs.length];
-  const hp = actx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 90;
-  const pk = actx.createBiquadFilter(); pk.type = 'peaking'; pk.frequency.value = 2200 + (k % 5) * 180; pk.gain.value = 6; pk.Q.value = 0.9;
-  const g = actx.createGain(); g.gain.value = 0.35 + ((k * 7) % 5) * 0.05;
-  src.connect(hp); hp.connect(pk); pk.connect(g); g.connect(dest);
-  src.start(when);
+  const src = actx.createBufferSource(); src.buffer = FLAPS.bufs[k % FLAPS.bufs.length];
+  src.playbackRate.value = 0.94 + ((k * 13) % 7) * 0.02;
+  const hp = actx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 650;
+  const pk = actx.createBiquadFilter(); pk.type = 'peaking'; pk.frequency.value = 3200 + (k % 5) * 260; pk.gain.value = 5; pk.Q.value = 0.8;
+  const lp = actx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 9500;
+  const g = actx.createGain(); g.gain.value = 0.3 + ((k * 7) % 5) * 0.03;
+  src.connect(hp); hp.connect(pk); pk.connect(lp); lp.connect(g); g.connect(dest);
+  const now = actx.currentTime;
+  if (when >= now) src.start(when); else src.start(now, Math.min(now - when, SNAP_PRE));
 }
 
 /* ── Druckbogen: A4, 2 × 6 Karten mit Bindestreifen ── */
