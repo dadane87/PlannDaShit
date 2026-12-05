@@ -3,6 +3,7 @@ import { SHAPES, textShape, imageMask } from './shapes.js';
 import * as F from './flip.js';
 import * as MOR from './morph.js';
 import * as R from './reel.js';
+import * as ST from './stills.js';
 
 /* ── Hilfen ─────────────────────────────────────────── */
 const $ = (s, r = document) => r.querySelector(s);
@@ -36,7 +37,7 @@ const aspectOf = (f) => f === 'a-h' ? Math.SQRT1_2 : f === 'a-q' ? Math.SQRT2 : 
 const RES = [[3000, '3K'], [6000, '6K'], [9000, '9K'], [12000, '12K']];
 const BGS = ['#ffffff', '#f3ede2', '#8e8e93', '#1c1c1e', '#000000'];
 const DEF = {
-  mode: 'raster', res: 6000, seed: 1,
+  mode: 'raster', res: 6000, seed: 1, stillsLevel: 'mittel',
   filter: { range: 'all', from: '', to: '', off: [] },
   raster: { format: 'auto', autoCols: true, cols: 8, sort: 'zufall', big: 0, gap: 0.04, radius: 0, bg: '#ffffff' },
   form: { format: 'auto', shape: 'herz', text: 'LOVE', cols: 36, sort: 'zufall', threshold: 0.5, invert: false, gap: 0.06, radius: 0.12, bg: '#ffffff' },
@@ -806,6 +807,7 @@ function buildPhotosUI() {
   const label = demo ? `${nf(lib.length)} Beispielfotos` : filterActive() ? `${nf(act.length)} von ${nf(lib.length)} Fotos im Mosaik` : `${nf(lib.length)} Fotos`;
   g.append(h('div', { class: 'row link', onclick: () => openLibrary(false) },
     h('div', { class: 'rl' }, h('div', null, label), strip), h('span', { class: 'chev' }, '›')));
+  g.append(link('Bilder aus Videos holen …', () => $('#inStills').click()));
 
   if (!demo) {
     // Zeitraum
@@ -1403,6 +1405,83 @@ async function exportReel() {
   }
 }
 
+/* ── Bilder aus Videos ─────────────────────────────── */
+async function stillsFromVideos(fileList) {
+  const files = [...fileList].filter(isVideoFile);
+  if (!files.length) { toast('Bitte Videos auswählen.'); return; }
+  flipStop(); reelStop();
+  const P = progressModal('Bilder aus Videos', 'Jedes Bild wird auf Schärfe geprüft, ähnliche Bilder werden zusammengefasst. Alles bleibt auf dem Gerät.');
+  const videos = [], fails = [];
+  try {
+    for (let k = 0; k < files.length; k++) {
+      const f = files[k], pre = files.length > 1 ? `Video ${k + 1} von ${files.length} · ` : '';
+      if (P.cancelled) throw new Error('abort');
+      P.set(k / files.length, pre + 'wird geöffnet …');
+      try {
+        const date = (await ST.videoDate(f)) || f.lastModified || null;
+        const v = await ST.readVideo(f, { isCancelled: () => P.cancelled,
+          onProgress: (p) => P.set((k + p) / files.length, pre + `${Math.round(p * 100)} %`), onStatus: (t) => P.set(k / files.length, pre + t) });
+        const base = (f.name || 'Video').replace(/\.[^.]+$/, '');
+        v.scenes.forEach((s) => { s.date = date ? date + s.t * 1000 : null; s.name = base; });
+        videos.push(v);
+      } catch (e) { if (e.message === 'abort') throw e; fails.push(`${f.name || 'Video'}: ${e.message}`); }
+    }
+  } catch (e) {
+    P.close(); videos.forEach((v) => (v.scenes = [])); if (e.message !== 'abort') alert(e.message); return;
+  }
+  P.close();
+  if (fails.length) toast(`${fails.length} Video${fails.length > 1 ? 's' : ''} nicht lesbar: ${fails[0]}`, 5000);
+  if (!videos.some((v) => v.scenes.length)) { if (videos.length) alert('In diesem Video wurden keine scharfen Bilder gefunden.'); return; }
+  stillsSheet(videos);
+}
+function stillsSheet(videos) {
+  const urls = new Map(), off = new Set();
+  const url = (s) => { if (!urls.has(s)) urls.set(s, URL.createObjectURL(s.blob)); return urls.get(s); };
+  const sum = h('p', { class: 'note', style: 'margin:0 4px 12px' }), grid = h('div', { class: 'libgrid' });
+  let sel = null;
+  const render = () => {
+    sel = ST.select(videos, S.stillsLevel);
+    const n = sel.keep.filter((s) => !off.has(s)).length;
+    sum.textContent = `${nf(sel.frames)} Bilder aus ${videos.length > 1 ? nf(videos.length) + ' Videos' : 'dem Video'} geprüft, ${nf(sel.keep.length)} scharfe und unterschiedliche behalten. Aussortiert: ${nf(sel.blurry)} unscharf, ${nf(sel.dups)} doppelt oder fast gleich`
+      + (sel.flat ? `, ${nf(sel.flat)} leer` : '') + '. Antippen nimmt ein Bild heraus.';
+    grid.textContent = '';
+    for (const s of sel.keep) {
+      const cell = h('div', { class: off.has(s) ? 'off' : '' }, h('img', { src: url(s), alt: '', loading: 'lazy' }));
+      cell.addEventListener('click', () => { if (off.has(s)) off.delete(s); else off.add(s); cell.classList.toggle('off'); updateBtns(); });
+      grid.append(cell);
+    }
+    updateBtns();
+  };
+  const chosen = () => sel.keep.filter((s) => !off.has(s));
+  const pad = (v) => String(Math.floor(v)).padStart(2, '0');
+  const asFiles = () => chosen().map((s, i) => new File([s.blob], `${s.name}_${Math.floor(s.t / 60)}m${pad(s.t % 60)}s${pad((s.t % 1) * 100)}.jpg`,
+    { type: 'image/jpeg', lastModified: s.date || Date.now() + i }));
+  const addBtn = h('button', { class: 'btn primary', onclick: () => { const fs = asFiles(); close(); addFiles(fs); } });
+  const canShareMany = !!(navigator.canShare && navigator.canShare({ files: [new File([new Blob(['x'], { type: 'image/jpeg' })], 'a.jpg', { type: 'image/jpeg' })] }));
+  const shareBtn = canShareMany ? h('button', { class: 'btn', onclick: async () => {
+    try { await navigator.share({ files: asFiles() }); } catch (e) { if (e.name !== 'AbortError') toast('Teilen nicht möglich. Bitte „Als ZIP laden“ verwenden.'); }
+  } }) : null;
+  const zipBtn = h('button', { class: 'btn', onclick: async () => {
+    const z = await ST.makeZip(asFiles()), u = URL.createObjectURL(z), a = h('a', { href: u, download: `Bilder-aus-Video-${chosen().length}.zip` });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000);
+  } }, 'Als ZIP laden');
+  function updateBtns() {
+    const n = chosen().length;
+    addBtn.textContent = `${nf(n)} Bild${n === 1 ? '' : 'er'} zur Auswahl hinzufügen`; addBtn.disabled = !n;
+    if (shareBtn) { shareBtn.textContent = 'In Fotos sichern oder teilen'; shareBtn.disabled = !n; }
+    zipBtn.disabled = !n;
+  }
+  const body = h('div', null,
+    h('div', { class: 'group', style: 'margin-bottom:12px' }, segment('', ST.LEVELS, () => S.stillsLevel, (v) => { S.stillsLevel = v; off.clear(); render(); })),
+    sum, grid);
+  const foot = h('div', { class: 'btns', style: 'margin-top:16px;display:grid;gap:8px' }, addBtn, shareBtn, zipBtn);
+  const s = sheet('Bilder aus Videos', { label: '' }, { label: 'Fertig' }, body, foot);
+  const close = () => s.close();
+  const obs = new MutationObserver(() => { if (!s.bd.isConnected) { obs.disconnect(); for (const u of urls.values()) URL.revokeObjectURL(u); videos.length = 0; } });
+  obs.observe(document.body, { childList: true });
+  render();
+}
+
 /* Video / Live Photo laden */
 const isVideoFile = (f) => /^video\//.test(f.type) || /\.(mov|mp4|m4v|3gp|webm)$/i.test(f.name || '');
 function pickVideoFiles(fileList) {
@@ -1765,6 +1844,8 @@ function wire() {
   });
   $('#pickFirst').addEventListener('click', pickPhotos);
   $('#demoBtn').addEventListener('click', loadDemo);
+  $('#stillsFirst').addEventListener('click', () => $('#inStills').click());
+  $('#inStills').addEventListener('change', (e) => { const f = e.target.files; if (f && f.length) stillsFromVideos(f); e.target.value = ''; });
   $('#libBtn').addEventListener('click', () => openLibrary(false));
   $('#modeSeg').addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;

@@ -464,7 +464,9 @@ export function makePdf(pages) {
 
 /* ── Video / Live Photo in Einzelbilder zerlegen ─────────
    Gibt [{blob, w, h}] zurück (JPEG je Bild, spart Speicher). */
-export async function extractVideoFrames(file, { perSec = 12, maxFrames = 180, maxSide = 1440, onProgress, onStatus, isCancelled }) {
+// onFrame(canvas, t): statt JPEGs zu sammeln, bekommt der Aufrufer jedes Bild als Zeichenfläche (für „Bilder aus Videos“).
+// onRestart(): das Video wird ab vorne neu gelesen, bisher gelieferte Bilder verwerfen.
+export async function extractVideoFrames(file, { perSec = 12, maxFrames = 180, maxSide = 1440, onProgress, onStatus, onFrame, onRestart, isCancelled }) {
   const url = URL.createObjectURL(file), v = document.createElement('video');
   v.muted = true; v.defaultMuted = true; v.playsInline = true; v.preload = 'auto';
   v.setAttribute('muted', ''); v.setAttribute('playsinline', ''); v.setAttribute('webkit-playsinline', '');
@@ -508,10 +510,13 @@ export async function extractVideoFrames(file, { perSec = 12, maxFrames = 180, m
     const k = Math.min(1, maxSide / Math.max(vw, vh));
     const W = Math.round(vw * k), H = Math.round(vh * k);
     const c = E.canvas(W, H), x = E.ctx2d(c), out = [];
+    let got = 0;
     const grab = async () => {
       x.drawImage(v, 0, 0, W, H);
-      out.push({ blob: await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.9)), w: W, h: H });
-      if (onProgress) onProgress(out.length / n);
+      if (onFrame) await onFrame(c, v.currentTime);
+      else out.push({ blob: await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.9)), w: W, h: H });
+      got++;
+      if (onProgress) onProgress(got / n);
     };
     const times = Array.from({ length: n }, (_, i) => Math.min(dur - 0.001, (i + 0.5) * dur / n));
     // 1. Weg: gezielt zu jedem Zeitpunkt springen
@@ -530,7 +535,7 @@ export async function extractVideoFrames(file, { perSec = 12, maxFrames = 180, m
     if (!seekOk) {
       if (onStatus) onStatus('Video wird abgespielt und dabei zerlegt …');
       try { v.currentTime = 0; } catch (e) {}
-      out.length = 0;
+      out.length = 0; got = 0; if (onRestart) onRestart();
       await new Promise((res, rej) => {
         let idx = 0, busy = false, stop = false;
         const fin = (err) => { if (stop) return; stop = true; clearInterval(iv); v.pause(); err ? rej(err) : res(); };
@@ -555,10 +560,10 @@ export async function extractVideoFrames(file, { perSec = 12, maxFrames = 180, m
         if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(tick);
         const p = v.play(); if (p && p.catch) p.catch((e) => fin(new Error('Abspielen nicht möglich: ' + e.message)));
       });
-      if (out.length < 2) throw new Error('Aus dem Video konnten keine Bilder gelesen werden');
+      if (got < 2) throw new Error('Aus dem Video konnten keine Bilder gelesen werden');
     }
     E.free(c);
-    return { frames: out, duration: dur };
+    return { frames: out, duration: dur, width: W, height: H };
   } finally {
     try { v.pause(); } catch (e) {}
     v.removeAttribute('src'); v.load(); v.remove(); URL.revokeObjectURL(url);
